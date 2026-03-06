@@ -1,32 +1,450 @@
-// This is your Prisma schema file,
-// learn more about it in the docs: https://pris.ly/d/prisma-schema
-
-// Looking for ways to speed up your queries, or scale easily with your serverless or edge functions?
-// Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
+// This is your Prisma schema file for Xylo Platform
+// منصة زايلو - قاعدة البيانات
 
 generator client {
   provider = "prisma-client-js"
 }
 
 datasource db {
-  provider = "sqlite"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 
+// ============================================
+// جدول المستخدمين
+// ============================================
 model User {
-  id        String   @id @default(cuid())
-  email     String   @unique
-  name      String?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id                String    @id @default(cuid())
+  email             String    @unique
+  name              String?
+  password          String
+  avatar            String?
+  bio               String?
+  role              UserRole  @default(USER)
+  
+  // حالة الحساب
+  isVerified        Boolean   @default(false)
+  isKycVerified     Boolean   @default(false)
+  isSuspended       Boolean   @default(false)
+  suspensionReason  String?
+  
+  // قبول الشروط
+  termsAcceptedAt   DateTime?
+  privacyAcceptedAt DateTime?
+  
+  // التواريخ
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  
+  // العلاقات
+  wallet            Wallet?
+  articles          Article[]
+  sentGifts         ArticleGift[]
+  receivedGifts     ArticleGift[]  @relation("ReceivedGifts")
+  kycVerifications  KycVerification[]
+  payoutRequests    PayoutRequest[]
+  reports           Report[]        @relation("ReporterReports")
+  reportedIn        Report[]        @relation("ReportedUserReports")
+  reviewedReports   Report[]        @relation("ReviewedReports")
+  reviewedKyc       KycVerification[] @relation("ReviewedKyc")
+  processedPayouts  PayoutRequest[]  @relation("ProcessedPayouts")
+  termsAcceptances  TermsAcceptance[]
+
+  @@map("users")
 }
 
-model Post {
-  id        String   @id @default(cuid())
-  title     String
-  content   String?
-  published Boolean  @default(false)
-  authorId  String
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+enum UserRole {
+  USER    // قارئ عادي
+  WRITER  // كاتب
+  ADMIN   // مسؤول
+}
+
+// ============================================
+// جدول الفئات
+// ============================================
+model Category {
+  id          String    @id @default(cuid())
+  name        String
+  slug        String    @unique
+  description String?
+  icon        String?
+  isActive    Boolean   @default(true)
+  sortOrder   Int       @default(0)
+  
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  
+  articles    Article[]
+  
+  @@map("categories")
+}
+
+// ============================================
+// جدول المقالات
+// ============================================
+model Article {
+  id            String        @id @default(cuid())
+  title         String
+  slug          String        @unique
+  content       String        @db.Text
+  excerpt       String?       @db.Text
+  coverImage    String?
+  
+  // الكاتب والحالة
+  authorId      String
+  author        User          @relation(fields: [authorId], references: [id])
+  status        ArticleStatus @default(DRAFT)
+  
+  // الإحصائيات
+  views         Int           @default(0)
+  readTime      Int           @default(0)  // بالدقائق
+  
+  // الفئة
+  categoryId    String?
+  category      Category?     @relation(fields: [categoryId], references: [id])
+  
+  // مراجعة المسؤول
+  reviewedBy    String?
+  reviewedAt    DateTime?
+  rejectionReason String?
+  
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  publishedAt   DateTime?
+  
+  // العلاقات
+  gifts         ArticleGift[]
+  reports       Report[]
+  
+  @@index([authorId])
+  @@index([status])
+  @@index([categoryId])
+  @@map("articles")
+}
+
+enum ArticleStatus {
+  DRAFT      // مسودة
+  PENDING    // قيد المراجعة
+  PUBLISHED  // منشور
+  REJECTED   // مرفوض
+}
+
+// ============================================
+// جدول المحافظ
+// ============================================
+model Wallet {
+  id              String  @id @default(cuid())
+  userId          String  @unique
+  user            User    @relation(fields: [userId], references: [id])
+  
+  // العملات (للقراء)
+  coinBalance     Int     @default(0)
+  
+  // الألماس (للكتاب) - قابل للسحب
+  diamondBalance  Float   @default(0)
+  
+  // الإحصائيات
+  totalPurchased  Int     @default(0)  // إجمالي العملات المشتراة
+  totalSpent      Int     @default(0)  // إجمالي العملات المنفقة
+  totalEarned     Float   @default(0)  // إجمالي الألماس المكتسب
+  totalWithdrawn  Float   @default(0)  // إجمالي الألماس المسحوب
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  transactions    Transaction[]
+  
+  @@map("wallets")
+}
+
+// ============================================
+// جدول المعاملات المالية
+// ============================================
+model Transaction {
+  id              String            @id @default(cuid())
+  walletId        String
+  wallet          Wallet            @relation(fields: [walletId], references: [id])
+  
+  type            TransactionType
+  status          TransactionStatus @default(PENDING)
+  
+  // المبالغ
+  amount          Float             // المبلغ الأصلي
+  fee             Float             @default(0)  // عمولة المنصة
+  
+  // تفاصيل الدفع
+  stripePaymentId String?
+  stripeSessionId String?
+  
+  // معلومات إضافية
+  description     String?
+  metadata        Json?             // بيانات إضافية بصيغة JSON
+  
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  completedAt     DateTime?
+  
+  @@index([walletId])
+  @@index([type])
+  @@index([status])
+  @@map("transactions")
+}
+
+enum TransactionType {
+  PURCHASE    // شراء عملات
+  TIP         // إرسال هدية
+  WITHDRAWAL  // سحب أرباح
+  REFUND      // استرداد
+  BONUS       // مكافأة
+}
+
+enum TransactionStatus {
+  PENDING     // قيد الانتظار
+  PROCESSING  // قيد المعالجة
+  COMPLETED   // مكتمل
+  FAILED      // فاشل
+  CANCELLED   // ملغي
+}
+
+// ============================================
+// جدول الهدايا
+// ============================================
+model Gift {
+  id            String    @id @default(cuid())
+  name          String
+  nameAr        String    // الاسم بالعربية
+  icon          String    // emoji أو رابط صورة
+  animation     String?   // اسم التأثير الحركي
+  
+  // التكلفة والقيمة
+  coinCost      Int       // تكلفة العملات
+  diamondValue  Float     // القيمة بالألماس
+  
+  isActive      Boolean   @default(true)
+  sortOrder     Int       @default(0)
+  
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  
+  articleGifts  ArticleGift[]
+  
+  @@map("gifts")
+}
+
+// ============================================
+// جدول الهدايا المرسلة للمقالات
+// ============================================
+model ArticleGift {
+  id          String    @id @default(cuid())
+  articleId   String
+  article     Article   @relation(fields: [articleId], references: [id])
+  
+  senderId    String
+  sender      User      @relation(fields: [senderId], references: [id])
+  
+  // الكاتب المستقبل
+  receiverId  String
+  receiver    User      @relation("ReceivedGifts", fields: [receiverId], references: [id])
+  
+  giftId      String
+  gift        Gift      @relation(fields: [giftId], references: [id])
+  
+  message     String?   // رسالة مرفقة
+  
+  createdAt   DateTime  @default(now())
+  
+  @@index([articleId])
+  @@index([senderId])
+  @@index([receiverId])
+  @@map("article_gifts")
+}
+
+// ============================================
+// جدول التحقق من الهوية (KYC)
+// ============================================
+model KycVerification {
+  id              String        @id @default(cuid())
+  userId          String
+  user            User          @relation(fields: [userId], references: [id])
+  
+  // البيانات الشخصية
+  fullName        String
+  idNumber        String
+  dateOfBirth     DateTime?
+  
+  // صور الوثائق
+  idFrontImage    String        // صورة وجه البطاقة
+  idBackImage     String?       // صورة خلف البطاقة
+  selfieImage     String        // صورة شخصية
+  
+  // حالة المراجعة
+  status          KycStatus     @default(PENDING)
+  rejectionReason String?
+  
+  // المراجع
+  reviewedBy      String?
+  reviewer        User?         @relation("ReviewedKyc", fields: [reviewedBy], references: [id])
+  reviewedAt      DateTime?
+  
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  
+  @@index([userId])
+  @@index([status])
+  @@map("kyc_verifications")
+}
+
+enum KycStatus {
+  PENDING   // قيد المراجعة
+  APPROVED  // موافق عليه
+  REJECTED  // مرفوض
+}
+
+// ============================================
+// جدول طلبات السحب
+// ============================================
+model PayoutRequest {
+  id              String        @id @default(cuid())
+  userId          String
+  user            User          @relation(fields: [userId], references: [id])
+  
+  // تفاصيل السحب
+  amount          Float         // المبلغ بالألماس
+  amountUSD       Float         // المبلغ بالدولار
+  
+  // معلومات البنك
+  bankName        String
+  bankAccount     String
+  accountHolder   String
+  iban            String?
+  
+  // الحالة
+  status          PayoutStatus  @default(PENDING)
+  rejectionReason String?
+  
+  // المعالج
+  processedBy     String?
+  processor       User?         @relation("ProcessedPayouts", fields: [processedBy], references: [id])
+  processedAt     DateTime?
+  
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  
+  @@index([userId])
+  @@index([status])
+  @@map("payout_requests")
+}
+
+enum PayoutStatus {
+  PENDING     // قيد الانتظار
+  PROCESSING  // قيد المعالجة
+  COMPLETED   // مكتمل
+  REJECTED    // مرفوض
+}
+
+// ============================================
+// جدول البلاغات
+// ============================================
+model Report {
+  id                String        @id @default(cuid())
+  
+  // المُبلِّغ
+  reporterId        String
+  reporter          User          @relation("ReporterReports", fields: [reporterId], references: [id])
+  
+  // المُبلَّغ عنه
+  reportedUserId    String?
+  reportedUser      User?         @relation("ReportedUserReports", fields: [reportedUserId], references: [id])
+  
+  reportedArticleId String?
+  reportedArticle   Article?      @relation(fields: [reportedArticleId], references: [id])
+  
+  // سبب البلاغ
+  reason            ReportReason
+  description       String?       @db.Text
+  
+  // حالة المعالجة
+  status            ReportStatus  @default(PENDING)
+  resolution        String?       @db.Text
+  
+  // المراجع
+  reviewedBy        String?
+  reviewer          User?         @relation("ReviewedReports", fields: [reviewedBy], references: [id])
+  reviewedAt        DateTime?
+  
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+  
+  @@index([reporterId])
+  @@index([reportedUserId])
+  @@index([status])
+  @@map("reports")
+}
+
+enum ReportReason {
+  SPAM          // محتوى مزعج
+  HARASSMENT    // تحرش
+  HATE_SPEECH   // خطاب كراهية
+  MISINFORMATION// معلومات مضللة
+  COPYRIGHT     // انتهاك حقوق
+  INAPPROPRIATE // محتوى غير لائق
+  OTHER         // أخرى
+}
+
+enum ReportStatus {
+  PENDING   // قيد المراجعة
+  REVIEWING // قيد الدراسة
+  RESOLVED  // تم الحل
+  DISMISSED // تم رفض البلاغ
+}
+
+// ============================================
+// جدول إعدادات المنصة
+// ============================================
+model PlatformSetting {
+  id          String    @id @default(cuid())
+  key         String    @unique
+  value       Json
+  description String?
+  
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  
+  @@map("platform_settings")
+}
+
+// ============================================
+// جدول قبول الشروط والأحكام
+// ============================================
+model TermsAcceptance {
+  id            String    @id @default(cuid())
+  userId        String
+  user          User      @relation(fields: [userId], references: [id])
+  
+  termsVersion  String    // إصدار الشروط
+  privacyVersion String   // إصدار سياسة الخصوصية
+  
+  acceptedAt    DateTime  @default(now())
+  
+  @@index([userId])
+  @@map("terms_acceptances")
+}
+
+// ============================================
+// جدول الجلسات (للتسجيل)
+// ============================================
+model Session {
+  id           String   @id @default(cuid())
+  userId       String
+  token        String   @unique
+  expiresAt    DateTime
+  
+  ipAddress    String?
+  userAgent    String?
+  
+  createdAt    DateTime @default(now())
+  
+  @@index([userId])
+  @@index([token])
+  @@map("sessions")
 }
